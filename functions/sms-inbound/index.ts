@@ -29,11 +29,11 @@ Deno.serve(async (req) => {
 
   const u = body.toUpperCase();
   if (/^(STOP|STOPALL|UNSUBSCRIBE|CANCEL|END|QUIT|ALTO)$/.test(u)) {
-    if (fam) await sb.from("families").update({ sms_optin: false }).eq("id", fam.id);
+    if (fam) await sb.from("families").update({ sms_optin: false, sms_stopped: true }).eq("id", fam.id);
     return twiml(); // Twilio's own opt-out reply handles the confirmation
   }
   if (/^(START|YES|UNSTOP|INICIO)$/.test(u)) {
-    if (fam) await sb.from("families").update({ sms_optin: true }).eq("id", fam.id);
+    if (fam) await sb.from("families").update({ sms_optin: true, sms_stopped: false }).eq("id", fam.id);
     return twiml(es ? "FRamily: Listo, recordatorios activados de nuevo." : "FRamily: You're back on. Reminders are on again.");
   }
   if (/^(HELP|INFO|AYUDA)$/.test(u)) {

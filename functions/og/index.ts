@@ -22,6 +22,16 @@ const THEMES: Record<string, [number, number]> = {
   neon: [0xf6ebd9, 0x5ee6c3], summer: [0x1f3a4d, 0xe8743b], brunch: [0x5a3340, 0xd98ba0], confetti: [0xfff7e6, 0xff6b6b],
 };
 const rgba = (hex: number, a = 0xff) => ((hex << 8) | a) >>> 0;
+// Seasonal palette for the photo card — mirrors the site's seasons (index.html seasonOf/html[data-season]). [scrim, fg, accent]
+const SEASON_PAL: Record<string, [number, number, number]> = {
+  holiday: [0x101e16, 0xf3e7d0, 0xd9b56c], winter: [0x141923, 0xf4f3ee, 0xcfd8e3], spring: [0x2b5243, 0xfbf6ec, 0xf2b7c6],
+  summer: [0x0b5570, 0xfff6e5, 0xffb703], fall: [0x46200f, 0xf6e7d3, 0xe08e3a],
+};
+function seasonOf(iso: string): string {
+  const d = new Date(iso); const p = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "numeric", day: "numeric" }).formatToParts(d);
+  const m = +(p.find(x => x.type === "month")?.value || 1), day = +(p.find(x => x.type === "day")?.value || 1); const md = m * 100 + day;
+  if (md >= 1115 || md <= 101) return "holiday"; if (md < 320) return "winter"; if (md < 621) return "spring"; if (md < 922) return "summer"; return "fall";
+}
 const WARM: Record<string, string[]> = {
   en: ["Come be with us.", "Save us a seat next to you.", "Bring the kids. Bring a friend.", "We'd love to see your face."],
   es: ["Ven a estar con nosotros.", "Guárdanos un lugar a tu lado.", "Trae a los niños. Trae a un amigo.", "Nos encantaría verte."],
@@ -48,7 +58,7 @@ async function cover(id: string, s: string): Promise<Response> {
   if (!e) return Response.redirect(`${s}img/og/framily.jpg`, 302);
   const theme = THEMES[e.theme] ? e.theme : "moody";
   // cache key changes whenever the visible fields change (v2 = warm layout)
-  let h = 7; for (const ch of `v3|${e.name_en}|${e.starts_at}|${e.venue}|${theme}|${e.host_label}|${e.cover_url || ""}`) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  let h = 7; for (const ch of `v4|${e.name_en}|${e.starts_at}|${e.venue}|${theme}|${e.host_label}|${e.cover_url || ""}`) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   const key = `og/cover-${e.id}-${h.toString(36)}.jpg`;
   const { data: cached } = await sb.storage.from("inspo").download(key);
   if (cached) return new Response(await cached.arrayBuffer(), { headers: { "Content-Type": "image/jpeg", "Cache-Control": "public, max-age=86400" } });
@@ -60,8 +70,9 @@ async function cover(id: string, s: string): Promise<Response> {
     try {
       const r = await fetch(e.cover_url); if (!r.ok) throw 0;
       img = await Image.decode(new Uint8Array(await r.arrayBuffer())); img.cover(W, H);
-      const scrim = new Image(W, H).fill((x: number, y: number) => { const a = 225 * Math.max(0, 1 - (x / W) / 0.8) + 110 * Math.pow(y / H, 2); return rgba(0x101e16, Math.min(255, Math.round(a))); });
-      img.composite(scrim, 0, 0); fg = 0xf3e7d0; ac = 0xd9b56c;
+      const [sc, sfg, sac] = SEASON_PAL[seasonOf(e.starts_at)] || SEASON_PAL.holiday;
+      const scrim = new Image(W, H).fill((x: number, y: number) => { const a = 225 * Math.max(0, 1 - (x / W) / 0.8) + 110 * Math.pow(y / H, 2); return rgba(sc, Math.min(255, Math.round(a))); });
+      img.composite(scrim, 0, 0); fg = sfg; ac = sac;
     } catch (_) { img = null; }
   }
   if (!img) {

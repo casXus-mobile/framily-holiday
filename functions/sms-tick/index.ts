@@ -75,11 +75,19 @@ function compose(c: Cand, site: string): string | null {
       s += es ? ` Responde Y si sigues en pie. ${L(e.id)}` : ` Reply Y if you're still coming. ${L(e.id)}`;
       return s;
     }
+    case "deadline": {
+      const e = evs[0]; const x = c.extra || {};
+      const left = x.cap ? Math.max(0, x.cap - (x.in || 0)) : null;
+      const tail = left !== null && left <= 8 ? (es ? ` Quedan ${left} lugares.` : ` ${left} spots left.`) : "";
+      return es
+        ? `FRamily: Los RSVPs para ${nm(e, c.lang)} (${whenStr(e.starts_at, c.lang)}) cierran mañana.${tail} ¿Van? Toca Me apunto o No puedo → ${L(e.id)}`
+        : `FRamily: RSVPs for ${nm(e, c.lang)} (${whenStr(e.starts_at, c.lang)}) close tomorrow.${tail} Are you in? Tap I'm in or Can't make it → ${L(e.id)}`;
+    }
     case "b2_maybe": {
       const e = evs[0];
       return es
-        ? `FRamily: ${nm(e, c.lang)} es ${whenStr(e.starts_at, c.lang)}. ¿Aún decidiendo? Toca Voy o No voy → ${L(e.id)}`
-        : `FRamily: ${nm(e, c.lang)} is ${whenStr(e.starts_at, c.lang)}. Still deciding? Tap In or Out → ${L(e.id)}`;
+        ? `FRamily: ${nm(e, c.lang)} es ${whenStr(e.starts_at, c.lang)}. ¿Aún decidiendo? Toca Me apunto o No puedo → ${L(e.id)}`
+        : `FRamily: ${nm(e, c.lang)} is ${whenStr(e.starts_at, c.lang)}. Still deciding? Tap I'm in or Can't make it → ${L(e.id)}`;
     }
     case "morning": {
       const e = evs[0];
@@ -106,6 +114,7 @@ function dedupe(c: Cand, ny: { ymd: string }): string {
     case "invite": case "rsvp": return `${c.kind}:${c.family_id}:${ids}:${Date.now()}`; // marked via sms_mark, so unique per send
     case "receipt": return `receipt:${c.family_id}:${c.event_id}`;
     case "b2_in": case "b2_maybe": return `b2:${c.family_id}:${c.event_id}`;
+    case "deadline": return `dl:${c.family_id}:${c.event_id}`;
     case "morning": return `m:${c.family_id}:${c.event_id}`;
     case "digest": return `d:${c.phone}:${c.event_id}:${ny.ymd}`;
   }
@@ -114,7 +123,7 @@ function dedupe(c: Cand, ny: { ymd: string }): string {
 
 function gateOpen(kind: string, ny: { hour: number; dow: string }): boolean {
   if (ny.hour < 9 || ny.hour >= 20) return false;
-  if ((kind === "b2_in" || kind === "b2_maybe") && ny.hour < 10) return false;
+  if ((kind === "b2_in" || kind === "b2_maybe" || kind === "deadline") && ny.hour < 10) return false;
   if (kind === "digest" && (ny.dow !== "Sun" || ny.hour < 18)) return false;
   return true;
 }
