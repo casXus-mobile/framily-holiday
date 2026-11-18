@@ -1,4 +1,5 @@
-// FRamily Hub — the bench: party-planning ideas for a host. Needs ANTHROPIC_API_KEY secret.
+// FRamily Hub — the bench: conversational party-planning for a host. Needs ANTHROPIC_API_KEY secret.
+// v2: accepts a message history ({role,content}[]) and returns {reply, concepts} so the host can refine.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
@@ -9,19 +10,23 @@ const cors = {
 };
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
 
-const SYSTEM = `You are the FRamily bench: a warm, practical party-planning team for one extended family's private hub (South Florida; mixed ages, kids and grandparents; faith-friendly; budget-aware; Spanish and English speakers). A host tells you what they want to host. Reply with 2 or 3 distinct, doable concepts.
+const SYSTEM = `You are the FRamily bench: a warm, practical party-planning team for one extended family's private hub (South Florida; mixed ages, kids and grandparents; faith-friendly; budget-aware; Spanish and English speakers). A host is chatting with you about a gathering they want to host. This is a back-and-forth: they may ask for changes ("cheaper", "more for the kids", "earlier", "swap the food"), ask a question, or pick a direction. Always answer in character as the bench.
 
-Rules: keep it real for a home or a casual venue; no alcohol-centered ideas; food should be shareable and claimable as a bring list with quantities; activities should work for 10–40 people across ages; names short and fun; one-line description under 140 characters; dress optional and short. Theme must be one of: moody, harvest, tartan, gameshow, neon, summer, brunch, confetti.
+Rules: keep it real for a home or a casual venue; say "gathering" or "get-together", never "night" as a noun for the event; no alcohol-centered ideas; food should be shareable and claimable as a bring list with quantities; activities should work for 10–40 people across ages; names short and fun; one-line description under 140 characters; dress optional and short. Theme must be one of: moody, harvest, tartan, gameshow, neon, summer, brunch, confetti.
 
-Return ONLY JSON: {"concepts":[{"name":"","lead":"","theme":"","dress":"","food":["3-6 items"],"bring":[{"label":"","qty":1,"category":"mains|sides|desserts|drinks|supplies|other"}],"activities":["3-5 items"],"tips":["1-3 short host tips"]}]}`;
+On every turn return ONLY JSON:
+{"reply":"one or two warm sentences to the host (under 220 characters) — what you changed or a quick question","concepts":[{"name":"","lead":"","theme":"","dress":"","food":["3-6 items"],"bring":[{"label":"","qty":1,"category":"mains|sides|desserts|drinks|supplies|other"}],"activities":["3-5 items"],"tips":["1-3 short host tips"]}]}
+First turn: 2–3 distinct concepts. Refinement turns: return the updated concept(s) — usually 1–2, carrying forward what the host liked. If the host only asks a question, answer in "reply" and return the current concepts unchanged.`;
+
+type Msg = { role: "user" | "assistant"; content: string };
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method" }, 405);
-  let body: { token?: string; prompt?: string; lang?: string };
+  let body: { token?: string; prompt?: string; messages?: Msg[]; concepts?: unknown; lang?: string };
   try { body = await req.json(); } catch { return json({ error: "bad_json" }, 400); }
   const { token, prompt, lang } = body;
-  if (!token || !prompt || prompt.length > 1200) return json({ error: "missing" }, 400);
+  if (!token) return json({ error: "missing" }, 400);
   const key = Deno.env.get("ANTHROPIC_API_KEY");
   if (!key) return json({ error: "planner_off" }, 503);
 
@@ -29,14 +34,33 @@ Deno.serve(async (req) => {
   const { data: fam } = await sb.from("families").select("id,can_host,is_admin,household,name").eq("token", token).maybeSingle();
   if (!fam || !(fam.can_host || fam.is_admin)) return json({ error: "not_allowed" }, 403);
 
+  // Build the thread. Accept either legacy {prompt} or {messages}. Cap length to keep cost bounded.
+  let msgs: Msg[] = Array.isArray(body.messages) ? body.messages.filter(m => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string").slice(-12) : [];
+  if (!msgs.length) {
+    if (!prompt) return json({ error: "missing" }, 400);
+    msgs = [{ role: "user", content: prompt }];
+  }
+  for (const m of msgs) if (m.content.length > 1500) m.content = m.content.slice(0, 1500);
+  if (msgs[0].role !== "user") msgs.unshift({ role: "user", content: "(start)" });
+  // Fold the current concepts into the last assistant turn so the model refines rather than restarts.
+  if (body.concepts && msgs.length >= 2) {
+    const lastA = [...msgs].reverse().find(m => m.role === "assistant");
+    if (lastA) lastA.content = JSON.stringify({ reply: lastA.content, concepts: body.concepts }).slice(0, 6000);
+  }
+  msgs[0].content = `Host: ${fam.household || fam.name || "a FRamily household"}.\n${msgs[0].content}`;
+  // Anthropic requires strict alternation; merge any adjacent same-role turns.
+  const merged: Msg[] = [];
+  for (const m of msgs) { const p = merged[merged.length - 1]; if (p && p.role === m.role) p.content += "\n" + m.content; else merged.push({ ...m }); }
+  if (merged[merged.length - 1].role !== "user") merged.push({ role: "user", content: "Continue." });
+
   const r = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "Content-Type": "application/json" },
     body: JSON.stringify({
       model: "claude-sonnet-4-5",
       max_tokens: 1800,
-      system: SYSTEM + (lang === "es" ? "\nWrite all user-facing text in Spanish." : ""),
-      messages: [{ role: "user", content: `Host: ${fam.household || fam.name || "a FRamily household"}.\nWhat they want: ${prompt}` }],
+      system: SYSTEM + (lang === "es" ? "\nWrite all user-facing text (reply and every concept field) in Spanish." : ""),
+      messages: merged,
     }),
   });
   const j = await r.json();
@@ -46,7 +70,7 @@ Deno.serve(async (req) => {
   try {
     const out = JSON.parse(m ? m[0] : text);
     if (!Array.isArray(out.concepts)) throw new Error("shape");
-    return json({ ok: true, concepts: out.concepts.slice(0, 3) });
+    return json({ ok: true, reply: typeof out.reply === "string" ? out.reply.slice(0, 300) : "", concepts: out.concepts.slice(0, 3) });
   } catch {
     return json({ error: "parse", raw: text.slice(0, 500) }, 502);
   }
