@@ -16,7 +16,7 @@ Rules: keep it real for a home or a casual venue; say "gathering" or "get-togeth
 
 On every turn return ONLY JSON:
 {"reply":"one or two warm sentences to the host (under 220 characters) — what you changed or a quick question","concepts":[{"name":"","lead":"","theme":"","dress":"","food":["3-6 items"],"bring":[{"label":"","qty":1,"category":"mains|sides|desserts|drinks|supplies|other"}],"activities":["3-5 items"],"tips":["1-3 short host tips"]}]}
-First turn: 2–3 distinct concepts. Refinement turns: return the updated concept(s) — usually 1–2, carrying forward what the host liked. If the host only asks a question, answer in "reply" and return the current concepts unchanged.`;
+First turn: 2–3 distinct concepts. Keep lists tight (food 3–4, activities 3, tips 1–2) so the answer is quick. Refinement turns: return the updated concept(s) — usually 1–2, carrying forward what the host liked. If the host only asks a question, answer in "reply" and return the current concepts unchanged.`;
 
 type Msg = { role: "user" | "assistant"; content: string };
 
@@ -53,17 +53,19 @@ Deno.serve(async (req) => {
   for (const m of msgs) { const p = merged[merged.length - 1]; if (p && p.role === m.role) p.content += "\n" + m.content; else merged.push({ ...m }); }
   if (merged[merged.length - 1].role !== "user") merged.push({ role: "user", content: "Continue." });
 
-  const r = await fetch("https://api.anthropic.com/v1/messages", {
+  // Fast model first (Haiku), Sonnet as fallback if the key can't reach it.
+  const call = (model: string) => fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "Content-Type": "application/json" },
     body: JSON.stringify({
-      model: "claude-sonnet-4-5",
-      max_tokens: 1800,
+      model, max_tokens: 1400,
       system: SYSTEM + (lang === "es" ? "\nWrite all user-facing text (reply and every concept field) in Spanish." : ""),
       messages: merged,
     }),
   });
-  const j = await r.json();
+  let r = await call("claude-haiku-5-5");
+  let j = await r.json();
+  if (!r.ok && (r.status === 404 || r.status === 400)) { r = await call("claude-sonnet-4-5"); j = await r.json(); }
   if (!r.ok) return json({ error: "ai", detail: j?.error?.message || r.status }, 502);
   const text = (j.content || []).map((c: { type: string; text?: string }) => c.text || "").join("");
   const m = text.match(/\{[\s\S]*\}/);
