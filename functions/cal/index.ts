@@ -45,8 +45,8 @@ Deno.serve(async (req: Request) => {
   };
   for (const b of (cx?.birthdays || [])) {
     const who = b.own ? b.name : `${b.name} (${b.household})`;
-    const age = b.year ? ` · ${es ? "nació en" : "born"} ${b.year}` : "";
-    allDay(`framily-bday-${slug(b.household)}-${slug(b.name)}-${b.md}`, b.md, `🎂 ${who}${es ? " · cumpleaños" : "'s birthday"}`, `${es ? "Cumpleaños de" : "Birthday of"} ${b.name}${age} · FRamily`);
+    // never surface the year — it's only kept so kids' ages stay current
+    allDay(`framily-bday-${slug(b.household)}-${slug(b.name)}-${b.md}`, b.md, `🎂 ${who}${es ? " · cumpleaños" : "'s birthday"}`, `${es ? "Cumpleaños de" : "Birthday of"} ${b.name} · FRamily`);
   }
   for (const a of (cx?.anniversaries || [])) {
     const yrs = a.year ? ` · ${es ? "desde" : "since"} ${a.year}` : "";
