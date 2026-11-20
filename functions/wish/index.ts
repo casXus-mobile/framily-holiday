@@ -52,6 +52,29 @@ Deno.serve(async (req) => {
   if (!/^https?:\/\//i.test(url)) url = "https://" + url;
   let u: URL; try { u = new URL(url); } catch { return json({ error: "bad_url" }, 400); }
   const site = u.hostname.replace(/^www\./, "");
+
+  // Amazon wish list → try to read every item; fall back to "the list as one card"
+  if (/amazon\./i.test(u.hostname) && /\/hz\/wishlist\/ls\//i.test(u.pathname)) {
+    const items: { title: string; url: string; image: string | null; price: string | null }[] = [];
+    let listTitle: string | null = null;
+    try {
+      const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 8000);
+      const r = await fetch(url, { redirect: "follow", signal: ctrl.signal, headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1", "Accept": "text/html", "Accept-Language": "en-US,en;q=0.9" } });
+      clearTimeout(tm);
+      if (r.ok) {
+        const html = await r.text();
+        listTitle = (html.match(/id="profile-list-name"[^>]*>([^<]{1,80})</) || html.match(/<title[^>]*>([^<]{1,80})</))?.[1]?.trim() || null;
+        const re = /id="itemName_([A-Z0-9]+)"[^>]*title="([^"]{1,200})"[^>]*href="([^"]+)"/g; let m;
+        while ((m = re.exec(html)) && items.length < 40) {
+          const id = m[1]; const title = dec(m[2]); const href = m[3].startsWith("http") ? m[3] : `${u.origin}${m[3]}`;
+          const img = html.match(new RegExp(`id="itemImage_${id}"[\\s\\S]{0,400}?<img[^>]+src="([^"]+)"`))?.[1] || null;
+          const pr = html.match(new RegExp(`id="itemPrice_${id}"[\\s\\S]{0,300}?\\$\\s?([\\d,]+(?:\\.\\d{2})?)`))?.[1] || null;
+          items.push({ title, url: href.split("?")[0], image: img, price: pr ? `$${pr}` : null });
+        }
+      }
+    } catch (_) { /* blocked or slow — fall through */ }
+    return json({ ok: true, url, site, list: true, listTitle, items });
+  }
   try {
     const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 6000);
     const r = await fetch(url, { redirect: "follow", signal: ctrl.signal, headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1", "Accept": "text/html,application/xhtml+xml", "Accept-Language": "en-US,en;q=0.9" } });
