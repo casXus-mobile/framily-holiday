@@ -188,8 +188,10 @@ Deno.serve(async (req) => {
     }
   }
   // one-off texts queued directly in the outbox (e.g. Secret Santa draws)
-  let oneoff = 0;
+  let oneoff = 0, released = 0;
   if (gateOpen("rsvp", ny)) {
+    // host-written messages (send now / scheduled) → outbox rows, one per household phone
+    if (live) { const rel = await sb.rpc("host_messages_release", { p_site: site, p_fn: Deno.env.get("SUPABASE_URL") }); released = rel.data || 0; }
     const { data: q } = await sb.from("sms_outbox").select("id,to_phone,body,family_id,event_id,kind").eq("status", "queued").is("sent_at", null).in("kind", ["santa", "oneoff"]).limit(50);
     for (const row of q || []) {
       if (!live) { out.push({ kind: row.kind, to: row.to_phone, body: row.body }); queued++; continue; }
@@ -201,5 +203,5 @@ Deno.serve(async (req) => {
       } catch (e) { await sb.from("sms_outbox").update({ status: "error", error: String(e) }).eq("id", row.id); }
     }
   }
-  return Response.json({ live, ny, candidates: (cands as any[]).length, sent, oneoff, queued, skipped, preview: live ? undefined : out.slice(0, 20) });
+  return Response.json({ live, ny, candidates: (cands as any[]).length, sent, oneoff, released, queued, skipped, preview: live ? undefined : out.slice(0, 20) });
 });

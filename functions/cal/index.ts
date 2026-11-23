@@ -1,6 +1,7 @@
-// FRamily Hub — personal calendar feed (webcal). Gatherings you're in + birthdays/anniversaries of connected households.
+// FRamily Hub — personal calendar feed (webcal) v7. Gatherings you're in + birthdays/anniversaries of connected households + opt-in 🇩🇴 / 🏫 layers.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { drHolidays, BC_OUT } from "./holidays.ts";
 
 function esc(s: string) { return (s || "").replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n"); }
 function ts(d: string) { return new Date(d).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, ""); }
@@ -12,7 +13,7 @@ Deno.serve(async (req: Request) => {
   const token = url.searchParams.get("t");
   if (!token || !/^[0-9a-f-]{36}$/i.test(token)) return new Response("missing token", { status: 400 });
   const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
-  const { data: fam } = await sb.from("families").select("id,name,lang,phone,household").eq("token", token).maybeSingle();
+  const { data: fam } = await sb.from("families").select("id,name,lang,phone,household,cal_dr,cal_bc").eq("token", token).maybeSingle();
   if (!fam) return new Response("not found", { status: 404 });
   const { data: st } = await sb.from("settings").select("key,value").in("key", ["site_url"]);
   const SITE = ((st || []).find((r: any) => r.key === "site_url")?.value || "https://framilyfun.github.io/").replace(/\/?$/, "/");
@@ -51,6 +52,21 @@ Deno.serve(async (req: Request) => {
   for (const a of (cx?.anniversaries || [])) {
     const yrs = a.year ? ` · ${es ? "desde" : "since"} ${a.year}` : "";
     allDay(`framily-anniv-${slug(a.household)}-${a.md}`, a.md, `💍 ${a.household}${es ? " · aniversario" : " anniversary"}`, `${es ? "Aniversario de" : "Anniversary of"} ${a.household}${yrs} · FRamily`);
+  }
+
+  // opt-in layers
+  const dayEv = (uid: string, start: string, endExcl: string, summary: string, desc: string) => {
+    lines.push("BEGIN:VEVENT", `UID:${uid}@framily`, `DTSTAMP:${now}`, `DTSTART;VALUE=DATE:${start.replace(/-/g, "")}`, `DTEND;VALUE=DATE:${endExcl.replace(/-/g, "")}`, fold(`SUMMARY:${esc(summary)}`), fold(`DESCRIPTION:${esc(desc)}`), "TRANSP:TRANSPARENT", "END:VEVENT");
+  };
+  const nextDay = (d: string) => { const x = new Date(d + "T00:00:00Z"); x.setUTCDate(x.getUTCDate() + 1); return x.toISOString().slice(0, 10); };
+  if (fam.cal_dr) {
+    for (const y of [year - 1, year, year + 1, year + 2]) for (const h of drHolidays(y)) dayEv(`framily-dr-${h.date}`, h.date, nextDay(h.date), `🇩🇴 ${es ? h.es : h.en}`, es ? "Día feriado en República Dominicana · FRamily" : "Public holiday in the Dominican Republic · FRamily");
+  }
+  if (fam.cal_bc) {
+    for (const d of BC_OUT) {
+      const br = (d.kind || "").startsWith("break:") ? d.kind!.slice(6) : null;
+      dayEv(`framily-bcps-${d.date}`, d.date, nextDay(br || d.date), `🏫 ${es ? d.es : d.en}`, es ? "Escuelas públicas de Broward · FRamily" : "Broward County Public Schools · FRamily");
+    }
   }
 
   lines.push("END:VCALENDAR");
