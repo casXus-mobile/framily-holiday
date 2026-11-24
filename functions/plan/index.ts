@@ -1,5 +1,5 @@
 // FRamily Hub — the bench: conversational party-planning for a host. Needs ANTHROPIC_API_KEY secret.
-// v5: adds mode:"draft" (host text message drafting). v2: accepts a message history ({role,content}[]) and returns {reply, concepts} so the host can refine.
+// v6: adds mode:"studio" (kind + pitch/plan + description → complete proposals). v5: adds mode:"draft" (host text message drafting). v2: accepts a message history ({role,content}[]) and returns {reply, concepts} so the host can refine.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
@@ -23,7 +23,7 @@ type Msg = { role: "user" | "assistant"; content: string };
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method" }, 405);
-  let body: { token?: string; prompt?: string; messages?: Msg[]; concepts?: unknown; lang?: string; mode?: string; event?: Record<string, unknown>; audience?: string; draft?: string };
+  let body: { token?: string; prompt?: string; messages?: Msg[]; concepts?: unknown; lang?: string; mode?: string; event?: Record<string, unknown>; audience?: string; draft?: string; kind?: string; intent?: string; description?: string; today?: string; households?: string[]; known?: Record<string, unknown> };
   try { body = await req.json(); } catch { return json({ error: "bad_json" }, 400); }
   const { token, prompt, lang } = body;
   if (!token) return json({ error: "missing" }, 400);
@@ -33,6 +33,22 @@ Deno.serve(async (req) => {
   const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
   const { data: fam } = await sb.from("families").select("id,can_host,is_admin,household,name").eq("token", token).maybeSingle();
   if (!fam || !(fam.can_host || fam.is_admin)) return json({ error: "not_allowed" }, 403);
+
+  // ---- studio mode: kind + intent + description → 1–3 complete, ready-to-post proposals ----
+  if (body.mode === "studio") {
+    const es = lang === "es"; const pitch = body.intent !== "plan";
+    const KIND: Record<string, string> = { house: "house party at the host's home", dinner: "dinner at home", brunch: "brunch with a short Bible study / devotional", adults: "adults-only get-together (no kids)", guys: "guys' get-together (men only)", girls: "girls' get-together (women only)", kids: "kids' activity (parents drop in or stay)", birthday: "birthday celebration", game: "game day / watch party", outing: "outing at a venue (Topgolf, bowling, movies, mini golf, etc.)", pool: "pool or beach day", holiday: "holiday gathering", other: "gathering" };
+    const sys = `You are the FRamily bench: a warm, practical planning team for one extended family's private hub in South Florida (Weston / Pembroke Pines / Davie area; mixed ages; faith-friendly; budget-aware; English and Spanish speakers). A host picked a kind of gathering and told you what they have in mind. ${pitch ? "They want ideas: propose 3 distinct options." : "They have a plan: return exactly 1 proposal that keeps every detail they stated and fills only the gaps."} Every proposal must be complete enough to post: name, one warm line, a concrete date+time (pick sensible ones from today's date — weekends or evenings, 1–4 weeks out unless they said otherwise; never a date in the past), place, co-hosts to ask (0–2 names chosen ONLY from the household list given, or empty), a food plan with a bring list with quantities, cost per person (0 for free; realistic for venues), a cap if a venue needs one, 3 activities, 1–2 host tips. Theme must be one of: moody, harvest, tartan, gameshow, neon, summer, brunch, confetti. Audience must be one of: all, adults, kids, women, men — consistent with the kind. Voice rules: say "gathering" or "get-together", never "night" as a noun for the event, no alcohol-centered ideas, dishes are welcome never required, short names, lead under 140 characters. Return ONLY JSON: {"reply":"one or two warm sentences to the host, under 200 characters","options":[{"name":"","lead":"","theme":"","dress":"","audience":"","date":"YYYY-MM-DD","time":"HH:MM","when_why":"","venue":"","address":"","cohosts":[""],"food":[""],"bring":[{"label":"","qty":1,"category":"mains|sides|desserts|drinks|supplies|other"}],"price":0,"cost_note":"","cap":null,"activities":[""],"tips":[""]}]}${es ? " Write every user-facing string in Caribbean/Dominican Spanish (tú/ustedes; celular, carro, parqueo, bizcocho)." : ""}`;
+    const user = `Today: ${body.today || new Date().toISOString().slice(0, 10)}. Host household: ${fam.household || fam.name || "FRamily"}. Kind: ${KIND[body.kind || "other"] || KIND.other}. Intent: ${pitch ? "pitch me ideas" : "I have a plan"}.\nWhat they said: ${String(body.description || "").slice(0, 1200) || "(nothing yet)"}\nAlready decided (keep as-is if present): ${JSON.stringify(body.known || {})}\nHouseholds in FRamily (for co-host suggestions, names only): ${(body.households || []).slice(0, 40).join(", ") || "(none)"}`;
+    const callS = (model: string) => fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "Content-Type": "application/json" }, body: JSON.stringify({ model, max_tokens: 2200, system: sys, messages: [{ role: "user", content: user }] }) });
+    let r = await callS("claude-haiku-5-5"); let j = await r.json();
+    if (!r.ok && (r.status === 404 || r.status === 400)) { r = await callS("claude-sonnet-4-5"); j = await r.json(); }
+    if (!r.ok) return json({ error: "ai", detail: j?.error?.message || r.status }, 502);
+    const text = (j.content || []).map((c: { type: string; text?: string }) => c.text || "").join("");
+    const mm = text.match(/\{[\s\S]*\}/);
+    try { const out = JSON.parse(mm ? mm[0] : text); if (!Array.isArray(out.options)) throw new Error("shape"); return json({ ok: true, reply: typeof out.reply === "string" ? out.reply.slice(0, 300) : "", options: out.options.slice(0, 3) }); }
+    catch { return json({ error: "parse", raw: text.slice(0, 500) }, 502); }
+  }
 
   // ---- draft mode: a short host text message in the FRamily voice ----
   if (body.mode === "draft") {
