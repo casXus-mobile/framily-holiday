@@ -1,10 +1,13 @@
-// FRamily Hub — personal calendar feed (webcal) v7. Gatherings you're in + birthdays/anniversaries of connected households + opt-in 🇩🇴 / 🏫 layers.
+// FRamily Hub — personal calendar feed (webcal) v8 (NY TZID, earliest of start/arrive, site deep links). Gatherings you're in + birthdays/anniversaries of connected households + opt-in 🇩🇴 / 🏫 layers.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { drHolidays, BC_OUT } from "./holidays.ts";
 
 function esc(s: string) { return (s || "").replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n"); }
 function ts(d: string) { return new Date(d).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, ""); }
+// local wall-clock time in New York, for DTSTART;TZID=America/New_York (no "(GMT)" second line on iPhones)
+function tsNY(d: string) { const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour12: false, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }).formatToParts(new Date(d)).map(x => [x.type, x.value])); return `${p.year}${p.month}${p.day}T${p.hour === "24" ? "00" : p.hour}${p.minute}${p.second}`; }
+const VTZ = ["BEGIN:VTIMEZONE", "TZID:America/New_York", "BEGIN:DAYLIGHT", "TZOFFSETFROM:-0500", "TZOFFSETTO:-0400", "TZNAME:EDT", "DTSTART:19700308T020000", "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU", "END:DAYLIGHT", "BEGIN:STANDARD", "TZOFFSETFROM:-0400", "TZOFFSETTO:-0500", "TZNAME:EST", "DTSTART:19701101T020000", "RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU", "END:STANDARD", "END:VTIMEZONE"];
 function fold(line: string) { const out: string[] = []; let s = line; while (s.length > 72) { out.push(s.slice(0, 72)); s = " " + s.slice(72); } out.push(s); return out.join("\r\n"); }
 const slug = (s: string) => (s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40);
 
@@ -19,7 +22,7 @@ Deno.serve(async (req: Request) => {
   const SITE = ((st || []).find((r: any) => r.key === "site_url")?.value || "https://framilyfun.github.io/").replace(/\/?$/, "/");
   const es = fam.lang === "es";
   const now = ts(new Date().toISOString());
-  const lines: string[] = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//FRamily//Hub//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH", "X-WR-CALNAME:FRamily", "X-WR-TIMEZONE:America/New_York", "REFRESH-INTERVAL;VALUE=DURATION:PT1H", "X-PUBLISHED-TTL:PT1H"];
+  const lines: string[] = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//FRamily//Hub//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH", "X-WR-CALNAME:FRamily", "X-WR-TIMEZONE:America/New_York", "REFRESH-INTERVAL;VALUE=DURATION:PT1H", "X-PUBLISHED-TTL:PT1H", ...VTZ];
 
   // gatherings I'm in (published only)
   const { data: rows } = await sb.from("rsvps").select("event_id,status,headcount,players,watchers,paid_confirmed,events(id,name_en,name_es,venue,address,arrive_at,starts_at,ends_at,price_cents,host_label,zelle,status,active,custom,surprise,surprise_person,surprise_name)").eq("family_id", fam.id).eq("status", "in");
@@ -27,12 +30,13 @@ Deno.serve(async (req: Request) => {
     const e: any = (r as any).events; if (!e || !e.active || e.status !== "published") continue;
     if (e.surprise && e.surprise_person) { const { data: hp } = await sb.from("people").select("family_id").eq("id", e.surprise_person).maybeSingle(); if (hp && hp.family_id === fam.id) continue; }
     const name = (e.surprise ? "🤫 " : "") + (es ? e.name_es : e.name_en);
+    const startIso = [e.starts_at, e.arrive_at].filter(Boolean).map(x => new Date(x).getTime()).sort((a, b) => a - b)[0]; const start = new Date(startIso).toISOString();
     const end = e.ends_at ? new Date(e.ends_at) : new Date(new Date(e.starts_at).getTime() + 2.5 * 3600e3);
     const n = e.id === "topgolf" ? r.players : r.headcount;
     const cost = e.price_cents ? `${es ? "Tu total" : "Your total"}: $${(n * e.price_cents / 100).toFixed(0)} (${n} x $${e.price_cents / 100}) · ${r.paid_confirmed ? (es ? "pagado" : "paid") : `Zelle ${e.zelle || "954-376-0188"}`}` : "";
-    const link = e.custom ? `${Deno.env.get("SUPABASE_URL")}/functions/v1/og/${e.id}` : `${SITE}g/${e.id}`;
+    const link = e.custom ? `${SITE}#${e.id}` : `${SITE}g/${e.id}`;
     const desc = [`${name} · FRamily`, e.venue, e.address, cost, `${es ? "Anfitrión" : "Host"}: ${e.host_label || "FRamily"}`, link].filter(Boolean).join("\n");
-    lines.push("BEGIN:VEVENT", `UID:framily-${e.id}-${fam.id}@framily`, `DTSTAMP:${now}`, `DTSTART:${ts(e.arrive_at || e.starts_at)}`, `DTEND:${ts(end.toISOString())}`, fold(`SUMMARY:${esc(name)} (FRamily)`), fold(`LOCATION:${esc([e.venue, e.address].filter(Boolean).join(", "))}`), fold(`DESCRIPTION:${esc(desc)}`), `URL:${link}`, "BEGIN:VALARM", "TRIGGER:-PT10H", "ACTION:DISPLAY", fold(`DESCRIPTION:${esc(name)} ${es ? "es hoy" : "is today"}`), "END:VALARM", "END:VEVENT");
+    lines.push("BEGIN:VEVENT", `UID:framily-${e.id}-${fam.id}@framily`, `DTSTAMP:${now}`, `DTSTART;TZID=America/New_York:${tsNY(start)}`, `DTEND;TZID=America/New_York:${tsNY(end.toISOString())}`, fold(`SUMMARY:${esc(name)} (FRamily)`), fold(`LOCATION:${esc([e.venue, e.address].filter(Boolean).join(", "))}`), fold(`DESCRIPTION:${esc(desc)}`), `URL:${link}`, "BEGIN:VALARM", "TRIGGER:-PT10H", "ACTION:DISPLAY", fold(`DESCRIPTION:${esc(name)} ${es ? "es hoy" : "is today"}`), "END:VALARM", "END:VEVENT");
   }
 
   // birthdays + anniversaries of connected households (yearly, all-day)
