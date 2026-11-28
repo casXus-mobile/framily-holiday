@@ -128,13 +128,14 @@ function gateOpen(kind: string, ny: { hour: number; dow: string }): boolean {
   return true;
 }
 
+let STATUS_CB = "";
 async function twilio(to: string, body: string) {
   const sid = Deno.env.get("TWILIO_SID"), tok = Deno.env.get("TWILIO_TOKEN"), from = Deno.env.get("TWILIO_FROM");
   if (!sid || !tok || !from) throw new Error("twilio_secrets_missing");
   const r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
     method: "POST",
     headers: { Authorization: "Basic " + btoa(`${sid}:${tok}`), "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ To: "+1" + to, From: from, Body: body }),
+    body: new URLSearchParams({ To: "+1" + to, From: from, Body: body, ...(STATUS_CB ? { StatusCallback: STATUS_CB } : {}) }),
   });
   const j = await r.json();
   if (!r.ok) throw new Error(j.message || `twilio_${r.status}`);
@@ -144,8 +145,9 @@ async function twilio(to: string, body: string) {
 Deno.serve(async (req) => {
   const url = new URL(req.url);
   const dry = url.searchParams.get("dry") === "1";
-  const { data: st } = await sb.from("settings").select("key,value").in("key", ["sms_paused", "sms_live", "site_url", "cron_key"]);
+  const { data: st } = await sb.from("settings").select("key,value").in("key", ["sms_paused", "sms_live", "site_url", "cron_key", "inbound_key"]);
   const S = Object.fromEntries((st || []).map((r: any) => [r.key, r.value]));
+  STATUS_CB = S.inbound_key ? `${Deno.env.get("SUPABASE_URL")}/functions/v1/sms-status?k=${S.inbound_key}` : "";
   if (!S.cron_key || url.searchParams.get("k") !== S.cron_key) return new Response("nope", { status: 403 });
   await sb.rpc("events_publish_due");
   if (S.sms_paused === "1") return Response.json({ paused: true });
