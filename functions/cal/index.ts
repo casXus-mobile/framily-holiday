@@ -39,6 +39,18 @@ Deno.serve(async (req: Request) => {
     lines.push("BEGIN:VEVENT", `UID:framily-${e.id}-${fam.id}@framily`, `DTSTAMP:${now}`, `DTSTART;TZID=America/New_York:${tsNY(start)}`, `DTEND;TZID=America/New_York:${tsNY(end.toISOString())}`, fold(`SUMMARY:${esc(name)} (FRamily)`), fold(`LOCATION:${esc([e.venue, e.address].filter(Boolean).join(", "))}`), fold(`DESCRIPTION:${esc(desc)}`), `URL:${link}`, "BEGIN:VALARM", "TRIGGER:-PT10H", "ACTION:DISPLAY", fold(`DESCRIPTION:${esc(name)} ${es ? "es hoy" : "is today"}`), "END:VALARM", "END:VEVENT");
   }
 
+  // Secret Santa exchange at its own time (only households in the draw): e.g. 3:45 before a 5:30 gathering
+  { const { data: sx } = await sb.from("santa_draws").select("label,exchange_at,event_id,events(id,name_en,name_es,starts_at,venue,address,custom,active)").eq("giver_family", fam.id).not("exchange_at", "is", null);
+    const seen = new Set<string>();
+    for (const d of (sx || []) as any[]) { if (seen.has(d.label)) continue; seen.add(d.label); const e = d.events; if (e && e.active === false) continue;
+      const st = new Date(d.exchange_at); const evStart = e ? new Date(e.starts_at) : null;
+      const en = evStart && evStart.getTime() > st.getTime() ? evStart : new Date(st.getTime() + 3600e3);
+      const nm = `🎁 ${es ? "Intercambio" : "Gift Exchange"} · ${d.label}`;
+      const link = e ? (e.custom ? `${SITE}#${e.id}` : `${SITE}g/${e.id}`) : SITE;
+      const desc = [`${nm} · FRamily`, e ? (es ? e.name_es : e.name_en) : "", e?.venue, e?.address, es ? "Abre FRamily → Yo para ver a quién le tocó cada uno." : "Open FRamily → Me to see who each of you drew.", link].filter(Boolean).join("\n");
+      lines.push("BEGIN:VEVENT", `UID:framily-santa-${slug(d.label)}-${fam.id}@framily`, `DTSTAMP:${now}`, `DTSTART;TZID=America/New_York:${tsNY(st.toISOString())}`, `DTEND;TZID=America/New_York:${tsNY(en.toISOString())}`, fold(`SUMMARY:${esc(nm)} (FRamily)`), fold(`LOCATION:${esc([e?.venue, e?.address].filter(Boolean).join(", "))}`), fold(`DESCRIPTION:${esc(desc)}`), `URL:${link}`, "END:VEVENT");
+    } }
+
   // birthdays + anniversaries of connected households (yearly, all-day)
   const { data: cx } = await sb.rpc("cal_connections", { p_family: fam.id });
   const year = new Date().getFullYear();
