@@ -23,13 +23,28 @@ function describe(code: number, night: boolean): [string, string, string] {
   return ["⛈️", "Thunderstorms", "Tormentas"];
 }
 
-async function geocode(address: string): Promise<[number, number] | null> {
+async function geocode(addressIn: string): Promise<[number, number] | null> {
+  let address = (addressIn || "").trim();
+  if (!address) return null;
+  if (!/\b[A-Z]{2}\b\s*\d{5}?\s*$/.test(address) && !/\bFL\b/i.test(address)) address += ", FL"; // family is South Florida; bare street lines get a state
+  const UA = { "User-Agent": "FRamilyHub/1.0 (framilyfun.github.io)" };
+  // 1. US Census geocoder — free, no key, solid for US street addresses
   try {
-    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q=${encodeURIComponent(address)}`, { headers: { "User-Agent": "FRamilyHub/1.0 (framilyfun.github.io)" } });
+    const r = await fetch(`https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?benchmark=Public_AR_Current&format=json&address=${encodeURIComponent(address)}`, { headers: UA });
+    if (r.ok) { const j = await r.json(); const m = j?.result?.addressMatches?.[0]?.coordinates; if (m) return [+m.y, +m.x]; }
+  } catch (_) { /* next */ }
+  // 2. Nominatim
+  try {
+    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q=${encodeURIComponent(address)}`, { headers: UA });
     if (r.ok) { const j = await r.json(); if (j?.[0]) return [+j[0].lat, +j[0].lon]; }
-  } catch (_) { /* fall through */ }
+  } catch (_) { /* next */ }
+  // 3. ZIP centroid
   const zip = address.match(/\b(\d{5})\b/)?.[1];
   if (zip) {
+    try {
+      const r = await fetch(`https://api.zippopotam.us/us/${zip}`, { headers: UA });
+      if (r.ok) { const j = await r.json(); const p = j?.places?.[0]; if (p) return [+p.latitude, +p.longitude]; }
+    } catch (_) { /* next */ }
     try {
       const r = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${zip}&count=1&countryCode=US`);
       if (r.ok) { const j = await r.json(); if (j?.results?.[0]) return [j.results[0].latitude, j.results[0].longitude]; }
@@ -46,15 +61,15 @@ Deno.serve(async (req) => {
   if (!e) return json({ ok: false, reason: "no_event" }, 404);
   const when = new Date(e.arrive_at || e.starts_at);
   const days = (when.getTime() - Date.now()) / 86400e3;
-  if (days > 15.5) return json({ ok: false, reason: "too_far", days: Math.ceil(days) });
   if (days < -0.5) return json({ ok: false, reason: "past" });
-  if (e.weather && e.weather_at && Date.now() - new Date(e.weather_at).getTime() < 3600e3) return json(e.weather);
-
   let lat = e.lat, lng = e.lng;
   if (lat == null || lng == null) {
     const g = await geocode(e.address || e.venue || ""); if (!g) return json({ ok: false, reason: "no_geo" });
     [lat, lng] = g; await sb.from("events").update({ lat, lng }).eq("id", id);
   }
+  if (days > 15.5) return json({ ok: false, reason: "too_far", days: Math.ceil(days) });
+  if (e.weather && e.weather_at && Date.now() - new Date(e.weather_at).getTime() < 3600e3) return json(e.weather);
+
   const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&hourly=temperature_2m,apparent_temperature,precipitation_probability,weather_code,wind_speed_10m,is_day&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=America%2FNew_York&forecast_days=16`);
   if (!r.ok) return json({ ok: false, reason: "upstream" });
   const j = await r.json();
