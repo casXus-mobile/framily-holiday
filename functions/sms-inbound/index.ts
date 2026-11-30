@@ -23,11 +23,25 @@ Deno.serve(async (req) => {
   const form = await req.formData();
   const from = String(form.get("From") || ""); const body = String(form.get("Body") || "").trim();
   const phone = from.replace(/\D/g, "").slice(-10);
-  const { data: fam } = await sb.from("families").select("id,name,lang").eq("phone", phone).maybeSingle();
+  const { data: fam } = await sb.from("families").select("id,name,lang,text_only,sms_stopped").eq("phone", phone).maybeSingle();
   const es = fam?.lang === "es";
   await sb.from("sms_log").insert({ family_id: fam?.id || null, kind: "inbound", to_phone: phone, body, sent_at: new Date().toISOString(), status: "received" });
 
   const u = body.toUpperCase();
+  // text-only family: YES / NO / MAYBE answers their latest invite
+  if (fam?.text_only && !fam.sms_stopped) {
+    const w = u.replace(/^[¡¿\s]+/, "").replace(/[.!?\s]+$/, "");
+    const stt = /^(Y|YES|SI|SÍ|YEP|YUP|OK|👍)$/.test(w) ? "in" : /^(N|NO|NOPE)$/.test(w) ? "out" : /^(MAYBE|QUIZAS|QUIZÁS|TAL VEZ|TALVEZ)$/.test(w) ? "maybe" : null;
+    if (stt) {
+      const { data: r } = await sb.rpc("sms_rsvp_reply", { p_phone: phone, p_status: stt });
+      if (r) {
+        const name = es ? (r.name_es || r.name_en) : r.name_en;
+        if (stt === "in") return twiml(es ? `FRamily: ¡Qué bueno, contamos contigo para ${name}! 🙌 Te recordamos antes.` : `FRamily: Wonderful, you're in for ${name}! 🙌 We'll remind you before.`);
+        if (stt === "out") return twiml(es ? `FRamily: ¡Te vamos a extrañar en ${name}! 💛 Responde SÍ si cambias de plan.` : `FRamily: We'll miss you at ${name}! 💛 Reply YES if plans change.`);
+        return twiml(es ? `FRamily: No hay problema 🤔 Responde SÍ o NO para ${name} cuando sepas.` : `FRamily: No problem 🤔 Reply YES or NO for ${name} when you know.`);
+      }
+    }
+  }
   if (/^(STOP|STOPALL|UNSUBSCRIBE|CANCEL|END|QUIT|ALTO)$/.test(u)) {
     if (fam) await sb.from("families").update({ sms_optin: false, sms_stopped: true }).eq("id", fam.id);
     return twiml(); // Twilio's own opt-out reply handles the confirmation

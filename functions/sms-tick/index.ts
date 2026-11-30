@@ -114,6 +114,47 @@ function compose(c: Cand, site: string): string | null {
   return null;
 }
 
+// ---- text-only family (added by their kids): full details in the text, RSVP by reply ----
+const EVX = new Map<string, any>(); const TEXTONLY = new Map<string, string>(); // family id → personal login code
+function whenTO(iso: string, es: boolean) {
+  const day = new Intl.DateTimeFormat(es ? "es-US" : "en-US", { timeZone: TZ, weekday: "short", month: "numeric", day: "numeric" }).format(new Date(iso));
+  return es ? `${day} a las ${timeStr(iso)}` : `${day} at ${timeStr(iso)}`;
+}
+function composeTO(c: Cand, site: string): string | null {
+  const es = c.lang === "es"; const evs = c.events || []; const e0 = evs[0]; if (!e0) return null;
+  const x = { ...e0, ...(EVX.get(e0.id) || {}) }; const name = nm(x, c.lang); const when = whenTO(x.starts_at, es);
+  const where = x.address || x.venue || ""; const at = where ? `, ${where}` : "";
+  const ask = es ? "Responde SÍ, NO o QUIZÁS." : "Reply YES, NO or MAYBE.";
+  const code = c.family_id ? TEXTONLY.get(c.family_id) : ""; const link = `${site}?${code ? `me=${code}&` : ""}e=${x.id}`;
+  switch (c.kind) {
+    case "invite": {
+      if ((STATUS.get(x.id) || "published") !== "published") return null;
+      const p = x.price_cents > 0 ? (es ? ` ${money(x.price_cents)} por persona.` : ` ${money(x.price_cents)} per person.`) : "";
+      return es
+        ? `FRamily: ¡Tienes una invitación! 🎉 ${name}, ${when}${at}.${p} ${ask} Detalles: ${link}`
+        : `FRamily: You're invited! 🎉 ${name}, ${when}${at}.${p} ${ask} Details: ${link}`;
+    }
+    case "rsvp": {
+      const list = evs.slice(0, 3).map(e => `${nm(e, c.lang)}, ${whenTO(e.starts_at, es)}`).join(" · ");
+      return es ? `FRamily: ¡Listo! Contamos contigo: ${list} 🙌 Te recordamos antes.` : `FRamily: You're in: ${list} 🙌 We'll remind you before.`;
+    }
+    case "b2_in": {
+      const owed = c.extra?.owed_cents > 0 ? (es ? ` 💵 Pendiente ${money(c.extra.owed_cents)} · Zelle ${c.extra.zelle}.` : ` 💵 ${money(c.extra.owed_cents)} still due · Zelle ${c.extra.zelle}.`) : "";
+      return es ? `FRamily: ¡Ya casi! 🎉 ${name} es el ${when}${at}.${owed} ¡Nos vemos!` : `FRamily: Almost time! 🎉 ${name} is ${when}${at}.${owed} See you there!`;
+    }
+    case "morning":
+      return es ? `FRamily: ¡Es hoy! 🎉 ${name} a las ${timeStr(x.starts_at)}${at} 👋` : `FRamily: It's today! 🎉 ${name} at ${timeStr(x.starts_at)}${at} 👋`;
+    case "deadline": case "nudge": case "b2_maybe":
+      return es ? `FRamily: ${name} es el ${when}${at}. ¿Vas a ir? ${ask}` : `FRamily: ${name} is ${when}${at}. Are you coming? ${ask}`;
+  }
+  return null;
+}
+async function cardImage(id: string, site: string): Promise<string | undefined> {
+  const x = EVX.get(id); if (!x) return undefined;
+  const u = x.custom ? `${Deno.env.get("SUPABASE_URL")}/functions/v1/og/cover/${id}` : (x.cover_url || `${site}img/og/${id}.jpg`);
+  try { const r = await fetch(u, { method: "GET" }); const ok = r.ok && (r.headers.get("content-type") || "").startsWith("image/"); await r.body?.cancel(); return ok ? u : undefined; } catch (_) { return undefined; }
+}
+
 function dedupe(c: Cand, ny: { ymd: string }): string {
   const ids = (c.events || []).map(e => e.id).sort().join("+");
   switch (c.kind) {
@@ -136,13 +177,13 @@ function gateOpen(kind: string, ny: { hour: number; dow: string }): boolean {
 }
 
 let STATUS_CB = "";
-async function twilio(to: string, body: string) {
+async function twilio(to: string, body: string, media?: string) {
   const sid = Deno.env.get("TWILIO_SID"), tok = Deno.env.get("TWILIO_TOKEN"), from = Deno.env.get("TWILIO_FROM");
   if (!sid || !tok || !from) throw new Error("twilio_secrets_missing");
   const r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
     method: "POST",
     headers: { Authorization: "Basic " + btoa(`${sid}:${tok}`), "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ To: "+1" + to, From: from, Body: body, ...(STATUS_CB ? { StatusCallback: STATUS_CB } : {}) }),
+    body: new URLSearchParams({ To: "+1" + to, From: from, Body: body, ...(media ? { MediaUrl: media } : {}), ...(STATUS_CB ? { StatusCallback: STATUS_CB } : {}) }),
   });
   const j = await r.json();
   if (!r.ok) throw new Error(j.message || `twilio_${r.status}`);
@@ -162,7 +203,10 @@ Deno.serve(async (req) => {
   const site = (S.site_url || "").replace(/\/?$/, "/");
   const ny = nyParts();
 
-  { const { data: cu } = await sb.from("events").select("id,custom,status,surprise,surprise_person,surprise_name"); CUSTOM.clear(); STATUS.clear(); SURPRISE.clear();
+  { const { data: cu } = await sb.from("events").select("id,custom,status,surprise,surprise_person,surprise_name,name_en,name_es,starts_at,venue,address,price_cents,cover_url"); CUSTOM.clear(); STATUS.clear(); SURPRISE.clear(); EVX.clear(); TEXTONLY.clear();
+    (cu || []).forEach((r: any) => EVX.set(r.id, { id: r.id, custom: r.custom, name_en: r.name_en, name_es: r.name_es, starts_at: r.starts_at, venue: r.venue, address: r.address, price_cents: r.price_cents || 0, cover_url: r.cover_url }));
+    { const { data: tf } = await sb.from("families").select("id").eq("text_only", true); const tids = (tf || []).map((r: any) => r.id);
+      if (tids.length) { const { data: tp } = await sb.from("people").select("family_id,me_code").in("family_id", tids).eq("is_primary", true); tids.forEach((id: string) => TEXTONLY.set(id, "")); (tp || []).forEach((p: any) => TEXTONLY.set(p.family_id, p.me_code || "")); } }
     const pids = (cu || []).filter((r: any) => r.surprise && r.surprise_person).map((r: any) => r.surprise_person);
     const famOf = new Map<string, string>();
     if (pids.length) { const { data: pp } = await sb.from("people").select("id,family_id").in("id", pids); (pp || []).forEach((p: any) => famOf.set(p.id, p.family_id)); }
@@ -182,7 +226,12 @@ Deno.serve(async (req) => {
     if (c.kind !== "invite" && (c.events || []).some(e => !ready(e.id))) { skipped++; continue; }
     { const sp = (c.events || []).map(e => SURPRISE.get(e.id)).filter(Boolean) as { name: string; fam: string | null }[];
       if (sp.some(x => x.fam && x.fam === c.family_id)) { skipped++; continue; } }
-    let body = compose(c, site); if (!body) { skipped++; continue; }
+    const isTO = !!c.family_id && TEXTONLY.has(c.family_id); let media: string | undefined;
+    if (isTO && c.kind === "invite") { // one gathering per text, soonest first; the rest follow on later runs
+      const liveEv = (c.events || []).filter(e => (STATUS.get(e.id) || "published") === "published").sort((a, b) => a.starts_at.localeCompare(b.starts_at));
+      if (!liveEv.length) { skipped++; continue; } c.events = [liveEv[0]];
+    }
+    let body = (isTO ? composeTO(c, site) : null) || compose(c, site); if (!body) { skipped++; continue; }
     { const sp = (c.events || []).map(e => SURPRISE.get(e.id)).filter(Boolean) as { name: string }[];
       if (sp.length && c.kind !== "digest") body = (c.lang === "es" ? `🤫 Sorpresa para ${sp[0].name} — ni una palabra. ` : `🤫 Surprise for ${sp[0].name} — keep it quiet. `) + body; }
     const key = dedupe(c, ny);
@@ -192,7 +241,8 @@ Deno.serve(async (req) => {
     if (ins.error) { skipped++; continue; } // duplicate → already handled
     if (MERGE.has(c.kind)) { const a = batch.get(c.phone) || []; a.push({ id: ins.data.id, c, body }); batch.set(c.phone, a); continue; }
     try {
-      const sid = await twilio(c.phone, body);
+      if (isTO && c.kind === "invite") media = await cardImage(c.events![0].id, site);
+      const sid = await twilio(c.phone, body, media);
       await sb.from("sms_outbox").update({ status: "sent", sent_at: new Date().toISOString(), twilio_sid: sid }).eq("id", ins.data.id);
       await sb.from("sms_log").insert({ family_id: c.family_id, event_id: c.event_id, kind: c.kind, to_phone: c.phone, body, sent_at: new Date().toISOString(), twilio_sid: sid, status: "sent" });
       if (c.family_id) await sb.rpc("sms_mark", { p_kind: c.kind, p_family: c.family_id, p_events: ids });
