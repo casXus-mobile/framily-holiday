@@ -43,36 +43,36 @@ function compose(c: Cand, site: string): string | null {
       if (live.length === 1 && STATUS.get(live[0].id) === "poll") {
         const e = live[0];
         return es
-          ? `FRamily: ¡Hola ${first(c.name)}! ${who} quiere organizar ${nm(e, c.lang)} — ayuda a elegir la fecha → ${L(e.id)}${stop}`
-          : `FRamily: Hey ${first(c.name)}! ${who} wants to get ${nm(e, c.lang)} on the calendar — help pick the date → ${L(e.id)}${stop}`;
+          ? `FRamily: ¡Hola ${first(c.name)}! 👋 ${who} quiere organizar ${nm(e, c.lang)} — ayúdanos a elegir la fecha 🗓️ 👉 ${L(e.id)}${stop}`
+          : `FRamily: Hey ${first(c.name)}! 👋 ${who} wants to get ${nm(e, c.lang)} on the calendar — help pick the date 🗓️ 👉 ${L(e.id)}${stop}`;
       }
       const shown = live.slice(0, 3); const more = live.length - shown.length;
       const list = shown.map(e => STATUS.get(e.id) === "poll" ? `${nm(e, c.lang)} (${es ? "fecha por votar" : "date TBD, vote"})` : `${nm(e, c.lang)} ${whenStr(e.starts_at, c.lang)}`).join(", ") + (more > 0 ? (es ? ` y ${more} más` : ` and ${more} more`) : "");
       return es
-        ? `FRamily: ¡Hola ${first(c.name)}! ${who} te invita: ${list}. Confirma aquí → ${L(live[0].id)}${stop}`
-        : `FRamily: Hey ${first(c.name)}! ${who} invited you: ${list}. Say you're in → ${L(live[0].id)}${stop}`;
+        ? `FRamily: ¡Hola ${first(c.name)}! 🎉 ${who} te invita: ${list}. Confirma aquí 👉 ${L(live[0].id)}${stop}`
+        : `FRamily: Hey ${first(c.name)}! 🎉 ${who} invited you: ${list}. Say you're in 👉 ${L(live[0].id)}${stop}`;
     }
     case "rsvp": {
       if (!evs.length) return null;
       const shown = evs.slice(0, 3); const more = evs.length - shown.length;
       const list = shown.map(e => `${nm(e, c.lang)} ${whenStr(e.starts_at, c.lang)}`).join(", ") + (more > 0 ? (es ? ` y ${more} más` : ` and ${more} more`) : "");
       return es
-        ? `FRamily: ¡Gracias, ${first(c.name)}! Estás dentro para ${list}. Cambia cuando quieras: ${L(evs[0].id)}${stop}`
-        : `FRamily: Thanks, ${first(c.name)}! You're in for ${list}. Change anytime: ${L(evs[0].id)}${stop}`;
+        ? `FRamily: ¡Listo, ${first(c.name)}! 🙌 Vas para ${list}. Cambia cuando quieras: ${L(evs[0].id)}${stop}`
+        : `FRamily: You're in, ${first(c.name)}! 🙌 ${list}. Change anytime: ${L(evs[0].id)}${stop}`;
     }
     case "receipt": {
       const e = evs[0]; const amt = money(c.extra?.amount_cents || 0);
-      return es ? `FRamily: Recibido — ${amt} para ${nm(e, c.lang)}. ¡Listo! 🎉` : `FRamily: Got it — ${amt} for ${nm(e, c.lang)}, you're all set 🎉`;
+      return es ? `FRamily: ¡Recibido! 💸 ${amt} para ${nm(e, c.lang)}. Ya estás listo 🎉` : `FRamily: Got it! 💸 ${amt} for ${nm(e, c.lang)} — you're all set 🎉`;
     }
     case "b2_in": {
       const e = evs[0]; const x = c.extra || {};
       const home = (!!e.host && e.host !== "FRamily") || /'\s*$/.test(e.venue || "");
-      let s = es ? `FRamily: ${nm(e, c.lang)} es ${whenStr(e.starts_at, c.lang)}` : `FRamily: ${nm(e, c.lang)} is ${whenStr(e.starts_at, c.lang)}`;
+      let s = es ? `FRamily: ¡Ya casi! 🎉 ${nm(e, c.lang)} es ${whenStr(e.starts_at, c.lang)}` : `FRamily: Almost time! 🎉 ${nm(e, c.lang)} is ${whenStr(e.starts_at, c.lang)}`;
       s += e.address ? `, ${e.address}.` : ".";
-      if (home && x.bring) s += es ? ` Llevas: ${x.bring}.` : ` You're bringing: ${x.bring}.`;
+      if (home && x.bring) s += es ? ` Llevas: ${x.bring} 🍽️.` : ` You're bringing: ${x.bring} 🍽️.`;
       else if (!home && e.parking) s += ` ${e.parking}.`;
-      if (x.owed_cents > 0) s += es ? ` Pendiente ${money(x.owed_cents)} · Zelle ${x.zelle}.` : ` ${money(x.owed_cents)} still due · Zelle ${x.zelle}.`;
-      s += es ? ` Responde Y si sigues en pie. ${L(e.id)}` : ` Reply Y if you're still coming. ${L(e.id)}`;
+      if (x.owed_cents > 0) s += es ? ` 💵 Pendiente ${money(x.owed_cents)} · Zelle ${x.zelle}.` : ` 💵 ${money(x.owed_cents)} still due · Zelle ${x.zelle}.`;
+      s += es ? ` Responde Y si sigues en pie 🙌 ${L(e.id)}` : ` Reply Y if you're still coming 🙌 ${L(e.id)}`;
       return s;
     }
     case "deadline": {
@@ -80,24 +80,24 @@ function compose(c: Cand, site: string): string | null {
       const left = x.cap ? Math.max(0, x.cap - (x.in || 0)) : null;
       const tail = left !== null && left <= 8 ? (es ? ` Quedan ${left} lugares.` : ` ${left} spots left.`) : "";
       return es
-        ? `FRamily: Los RSVPs para ${nm(e, c.lang)} (${whenStr(e.starts_at, c.lang)}) cierran mañana.${tail} ¿Van? Toca Me apunto o No puedo → ${L(e.id)}`
-        : `FRamily: RSVPs for ${nm(e, c.lang)} (${whenStr(e.starts_at, c.lang)}) close tomorrow.${tail} Are you in? Tap I'm in or Can't make it → ${L(e.id)}`;
+        ? `FRamily: ⏰ Los RSVPs para ${nm(e, c.lang)} (${whenStr(e.starts_at, c.lang)}) cierran mañana.${tail} ¿Van? Toca Me apunto o No puedo 👉 ${L(e.id)}`
+        : `FRamily: ⏰ RSVPs for ${nm(e, c.lang)} (${whenStr(e.starts_at, c.lang)}) close tomorrow.${tail} You in? Tap I'm in or Can't make it 👉 ${L(e.id)}`;
     }
     case "b2_maybe": {
       const e = evs[0];
       return es
-        ? `FRamily: ${nm(e, c.lang)} es ${whenStr(e.starts_at, c.lang)}. ¿Aún decidiendo? Toca Me apunto o No puedo → ${L(e.id)}`
-        : `FRamily: ${nm(e, c.lang)} is ${whenStr(e.starts_at, c.lang)}. Still deciding? Tap I'm in or Can't make it → ${L(e.id)}`;
+        ? `FRamily: ${nm(e, c.lang)} es ${whenStr(e.starts_at, c.lang)} — ¿todavía decidiendo? 🤔 Toca Me apunto o No puedo 👉 ${L(e.id)}`
+        : `FRamily: ${nm(e, c.lang)} is ${whenStr(e.starts_at, c.lang)} — still deciding? 🤔 Tap I'm in or Can't make it 👉 ${L(e.id)}`;
     }
     case "morning": {
       const e = evs[0];
       return es
-        ? `FRamily: ¡Hoy! ${nm(e, c.lang)} ${timeStr(e.starts_at)} · ${e.venue || e.address}. Nos vemos 🎉 ${L(e.id)}`
-        : `FRamily: Tonight! ${nm(e, c.lang)} ${timeStr(e.starts_at)} · ${e.venue || e.address}. See you there 🎉 ${L(e.id)}`;
+        ? `FRamily: ¡Es hoy! 🎉 ${nm(e, c.lang)} ${timeStr(e.starts_at)} · ${e.venue || e.address}. ¡Nos vemos! 👋 ${L(e.id)}`
+        : `FRamily: It's today! 🎉 ${nm(e, c.lang)} ${timeStr(e.starts_at)} · ${e.venue || e.address}. See you there 👋 ${L(e.id)}`;
     }
     case "digest": {
       const e = evs[0]; const x = c.extra || {};
-      let s = `FRamily digest · ${nm(e, "en")} ${whenStr(e.starts_at, "en")}: ${x.in} in (${x.heads} people)`;
+      let s = `FRamily digest 📊 ${nm(e, "en")} ${whenStr(e.starts_at, "en")}: ${x.in} in (${x.heads} people)`;
       if (x.maybe) s += `, ${x.maybe} maybe`;
       if (x.unpaid_cents > 0) s += ` · ${money(x.unpaid_cents)} unpaid`;
       if (x.new_week) s += ` · ${x.new_week} new this week`;
