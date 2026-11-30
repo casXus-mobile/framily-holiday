@@ -89,6 +89,12 @@ function compose(c: Cand, site: string): string | null {
         ? `FRamily: ${nm(e, c.lang)} es ${whenStr(e.starts_at, c.lang)} — ¿todavía decidiendo? 🤔 Toca Me apunto o No puedo 👉 ${L(e.id)}`
         : `FRamily: ${nm(e, c.lang)} is ${whenStr(e.starts_at, c.lang)} — still deciding? 🤔 Tap I'm in or Can't make it 👉 ${L(e.id)}`;
     }
+    case "nudge": {
+      const e = evs[0];
+      return es
+        ? `FRamily: ${nm(e, c.lang)} es ${whenStr(e.starts_at, c.lang)}${e.venue ? ` en ${e.venue}` : ""} 🎉 Nos encantaría verlos — ¿van? Toca Me apunto o No puedo 👉 ${L(e.id)}`
+        : `FRamily: ${nm(e, c.lang)} is ${whenStr(e.starts_at, c.lang)}${e.venue ? ` at ${e.venue}` : ""} 🎉 We'd love to have you — are you coming? Tap I'm in or Can't make it 👉 ${L(e.id)}`;
+    }
     case "morning": {
       const e = evs[0];
       return es
@@ -115,6 +121,7 @@ function dedupe(c: Cand, ny: { ymd: string }): string {
     case "receipt": return `receipt:${c.family_id}:${c.event_id}`;
     case "b2_in": case "b2_maybe": return `b2:${c.family_id}:${c.event_id}`;
     case "deadline": return `dl:${c.family_id}:${c.event_id}`;
+    case "nudge": return `ng:${c.family_id}:${c.event_id}`;
     case "morning": return `m:${c.family_id}:${c.event_id}`;
     case "digest": return `d:${c.phone}:${c.event_id}:${ny.ymd}`;
   }
@@ -123,7 +130,7 @@ function dedupe(c: Cand, ny: { ymd: string }): string {
 
 function gateOpen(kind: string, ny: { hour: number; dow: string }): boolean {
   if (ny.hour < 9 || ny.hour >= 20) return false;
-  if ((kind === "b2_in" || kind === "b2_maybe" || kind === "deadline") && ny.hour < 10) return false;
+  if ((kind === "b2_in" || kind === "b2_maybe" || kind === "deadline" || kind === "nudge") && ny.hour < 10) return false;
   if (kind === "digest" && (ny.dow !== "Sun" || ny.hour < 18)) return false;
   return true;
 }
@@ -165,7 +172,12 @@ Deno.serve(async (req) => {
 
   // one text per phone per kind-batch: dedupe household by phone
   const out: any[] = []; let sent = 0, queued = 0, skipped = 0;
-  for (const c of (cands as Cand[])) {
+  const { data: nud } = await sb.rpc("sms_nudge_candidates");
+  const all = [...(cands as Cand[]), ...(((nud as Cand[]) || []))];
+  // reminders for the same phone in the same run go out as ONE text
+  const MERGE = new Set(["b2_in", "b2_maybe", "morning", "deadline", "nudge"]);
+  const batch = new Map<string, { id: string; c: Cand; body: string }[]>();
+  for (const c of all) {
     if (!gateOpen(c.kind, ny)) { skipped++; continue; }
     if (c.kind !== "invite" && (c.events || []).some(e => !ready(e.id))) { skipped++; continue; }
     { const sp = (c.events || []).map(e => SURPRISE.get(e.id)).filter(Boolean) as { name: string; fam: string | null }[];
@@ -178,6 +190,7 @@ Deno.serve(async (req) => {
     if (!live) { out.push({ kind: c.kind, to: c.phone, body }); queued++; continue; }
     const ins = await sb.from("sms_outbox").insert({ dedupe_key: key, kind: c.kind, family_id: c.family_id, event_id: c.event_id, to_phone: c.phone, body }).select("id").single();
     if (ins.error) { skipped++; continue; } // duplicate → already handled
+    if (MERGE.has(c.kind)) { const a = batch.get(c.phone) || []; a.push({ id: ins.data.id, c, body }); batch.set(c.phone, a); continue; }
     try {
       const sid = await twilio(c.phone, body);
       await sb.from("sms_outbox").update({ status: "sent", sent_at: new Date().toISOString(), twilio_sid: sid }).eq("id", ins.data.id);
@@ -187,6 +200,19 @@ Deno.serve(async (req) => {
     } catch (e) {
       await sb.from("sms_outbox").update({ status: "error", error: String(e) }).eq("id", ins.data.id);
       skipped++;
+    }
+  }
+  for (const [phone, items] of batch) {
+    const body = items.map((x, i) => i ? x.body.replace(/^FRamily: /, "") : x.body).join("\n\n");
+    const idsRow = items.map(x => x.id);
+    try {
+      const sid = await twilio(phone, body);
+      await sb.from("sms_outbox").update({ status: "sent", sent_at: new Date().toISOString(), twilio_sid: sid }).in("id", idsRow);
+      await sb.from("sms_log").insert({ family_id: items[0].c.family_id, event_id: items[0].c.event_id, kind: items.length > 1 ? "combo" : items[0].c.kind, to_phone: phone, body, sent_at: new Date().toISOString(), twilio_sid: sid, status: "sent" });
+      sent++;
+    } catch (e) {
+      await sb.from("sms_outbox").update({ status: "error", error: String(e) }).in("id", idsRow);
+      skipped += items.length;
     }
   }
   // one-off texts queued directly in the outbox (e.g. Secret Santa draws)
@@ -205,5 +231,5 @@ Deno.serve(async (req) => {
       } catch (e) { await sb.from("sms_outbox").update({ status: "error", error: String(e) }).eq("id", row.id); }
     }
   }
-  return Response.json({ live, ny, candidates: (cands as any[]).length, sent, oneoff, released, queued, skipped, preview: live ? undefined : out.slice(0, 20) });
+  return Response.json({ live, ny, candidates: all.length, sent, oneoff, released, queued, skipped, preview: live ? undefined : out.slice(0, 20) });
 });
