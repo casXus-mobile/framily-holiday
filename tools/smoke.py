@@ -38,6 +38,15 @@ async def run(mode):
         await pg.evaluate("try{rs('topgolf').status='in';rs('topgolf').players=2;rs('bowling').status='in';rs('bowling').headcount=2;S.done=true;updateBar();updateNav()}catch(e){}"); await pg.wait_for_timeout(300)
         probs=await pg.evaluate(JS)
         sw=await pg.evaluate('[document.documentElement.scrollWidth,document.documentElement.clientWidth,document.body.scrollWidth]')
+        # copy parity: every EN key exists in ES (and the reverse); no used key is missing in either language (shipped broken Nov 29 1129.1720)
+        try:
+            import re as _re
+            used=sorted(set(_re.findall(r'\bL\.([a-zA-Z_][a-zA-Z0-9_]*)',open('/home/claude/framilyfun.github.io/index.html').read())))
+            par=await pg.evaluate("(u)=>{const en=T.en,es=T.es;return {a:Object.keys(en).filter(k=>!(k in es)),b:Object.keys(es).filter(k=>!(k in en)),c:u.filter(k=>!(k in es)),d:u.filter(k=>!(k in en))}}",used)
+            if par['a']: probs.append('ES missing keys: '+', '.join(par['a'][:8])+(' …' if len(par['a'])>8 else ''))
+            if par['b']: probs.append('EN missing keys: '+', '.join(par['b'][:8]))
+            if par['c'] or par['d']: probs.append('used but undefined: '+', '.join((par['c']+par['d'])[:8]))
+        except Exception as e: probs.append(f'parity: {str(e).splitlines()[0][:80]}')
         if sw[0]>sw[1]+1 or sw[2]>sw[1]+1: probs.append(f'page wider than screen → iOS zooms out (doc {sw[0]}, body {sw[2]} vs {sw[1]})')
         # every sheet must expose a close button
         for opener in ["showShare()","openAddPerson()","openHostSheet('christmas')","copyLink('topgolf','abc',['topgolf'])"]:
