@@ -1,5 +1,5 @@
 // FRamily Hub — the bench: conversational party-planning for a host. Needs ANTHROPIC_API_KEY secret.
-// v7: draft mode gives the model room to think (it was returning no text at 300 tokens), retries if empty, and accepts long:true for a longer personal invite. v6: adds mode:"studio" (kind + pitch/plan + description → complete proposals). v5: adds mode:"draft" (host text message drafting). v2: accepts a message history ({role,content}[]) and returns {reply, concepts} so the host can refine.
+// v9: mode:"translate" fills a host-made gathering's Spanish name/line. v7: draft mode gives the model room to think (it was returning no text at 300 tokens), retries if empty, and accepts long:true for a longer personal invite. v6: adds mode:"studio" (kind + pitch/plan + description → complete proposals). v5: adds mode:"draft" (host text message drafting). v2: accepts a message history ({role,content}[]) and returns {reply, concepts} so the host can refine.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
@@ -48,6 +48,36 @@ Deno.serve(async (req) => {
     const mm = text.match(/\{[\s\S]*\}/);
     try { const out = JSON.parse(mm ? mm[0] : text); if (!Array.isArray(out.options)) throw new Error("shape"); return json({ ok: true, reply: typeof out.reply === "string" ? out.reply.slice(0, 300) : "", options: out.options.slice(0, 3) }); }
     catch { return json({ error: "parse", raw: text.slice(0, 500) }, 502); }
+  }
+
+  // ---- translate mode: fill in the Spanish name / line of a host's gathering (v9) ----
+  if (body.mode === "translate") {
+    const b = body as { event_id?: string; fields?: string[] };
+    const id = String(b.event_id || "");
+    const { data: ev } = await sb.from("events").select("id,name_en,lead_en").eq("id", id).maybeSingle();
+    if (!ev) return json({ error: "not_found" }, 404);
+    const { data: okh } = await sb.rpc("is_host", { p_token: token, p_event: id });
+    if (!okh && !fam.is_admin) return json({ error: "not_allowed" }, 403);
+    const want = Array.isArray(b.fields) ? b.fields : ["name", "lead"];
+    const src: Record<string, string> = {};
+    if (want.includes("name") && ev.name_en) src.name = String(ev.name_en).slice(0, 120);
+    if (want.includes("lead") && ev.lead_en) src.lead = String(ev.lead_en).slice(0, 400);
+    if (!Object.keys(src).length) return json({ ok: true, changed: [] });
+    const sys = `You translate a family gathering's name and short line from English into warm Caribbean/Dominican Spanish (tú/ustedes; celular, carro, parqueo, bizcocho; never Spain or Mexico words). Keep names of people, places, brands and titles exactly as they are. In the name, capitalize only the first word and proper nouns. Keep the same warmth and length; do not add anything. Never write "noche" for the gathering, "evento", or "puertas". Output ONLY JSON with just the keys you were given, e.g. {"name":"","lead":""}.`;
+    const call = (model: string, max: number) => fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "Content-Type": "application/json" }, body: JSON.stringify({ model, max_tokens: max, system: sys, messages: [{ role: "user", content: JSON.stringify(src) }] }) });
+    const pickT = (x: any) => ((x?.content || []) as { type: string; text?: string }[]).filter(c => c.type === "text").map(c => c.text || "").join("").trim();
+    let r = await call("claude-haiku-5-5", 2500); let j = await r.json(); let t = r.ok ? pickT(j) : "";
+    if (!t) { r = await call("claude-haiku-5-5", 5000); j = await r.json(); if (r.ok) t = pickT(j); }
+    if (!t) { r = await call("claude-sonnet-4-5", 1000); j = await r.json(); if (r.ok) t = pickT(j); }
+    const m = t.match(/\{[\s\S]*\}/); let out: Record<string, string> = {};
+    try { out = m ? JSON.parse(m[0]) : {}; } catch { out = {}; }
+    const upd: Record<string, string> = {};
+    if (src.name && typeof out.name === "string" && out.name.trim()) upd.name_es = out.name.trim().slice(0, 120);
+    if (src.lead && typeof out.lead === "string" && out.lead.trim()) upd.lead_es = out.lead.trim().slice(0, 400);
+    if (!Object.keys(upd).length) return json({ error: "empty" }, 502);
+    const { error: ue } = await sb.from("events").update(upd).eq("id", id);
+    if (ue) return json({ error: "save", detail: ue.message }, 500);
+    return json({ ok: true, changed: Object.keys(upd) });
   }
 
   // ---- draft mode: a short host text message in the FRamily voice ----
