@@ -37,6 +37,14 @@ async def run(mode):
         await pg.goto(URL); await pg.wait_for_timeout(2500)
         await pg.evaluate("try{rs('topgolf').status='in';rs('topgolf').players=2;rs('bowling').status='in';rs('bowling').headcount=2;S.done=true;updateBar();updateNav()}catch(e){}"); await pg.wait_for_timeout(300)
         probs=await pg.evaluate(JS)
+        try:
+            await pg.evaluate("S.lang='es'; render();0"); await pg.wait_for_timeout(500)
+            if not await pg.evaluate("/Toca|Me apunto|reuniones/i.test(document.body.innerText)"): probs.append('ES pass: page did not switch to Spanish')
+            esp=await pg.evaluate(JS); probs+= ['ES: '+x for x in esp]
+            for tab in ['framily','me']:
+                await pg.evaluate("setTab('%s');0"%tab); await pg.wait_for_timeout(400); esp=await pg.evaluate(JS); probs+=['ES/%s: '%tab+x for x in esp]
+            await pg.evaluate("setTab('home');S.lang='en';render();0"); await pg.wait_for_timeout(300)
+        except Exception as e: probs.append(f'ES pass: {str(e).splitlines()[0][:80]}')
         sw=await pg.evaluate('[document.documentElement.scrollWidth,document.documentElement.clientWidth,document.body.scrollWidth]')
         # copy parity: every EN key exists in ES (and the reverse); no used key is missing in either language (shipped broken Nov 29 1129.1720)
         try:
