@@ -1,5 +1,5 @@
 // FRamily Hub — the bench: conversational party-planning for a host. Needs ANTHROPIC_API_KEY secret.
-// v6: adds mode:"studio" (kind + pitch/plan + description → complete proposals). v5: adds mode:"draft" (host text message drafting). v2: accepts a message history ({role,content}[]) and returns {reply, concepts} so the host can refine.
+// v7: draft mode gives the model room to think (it was returning no text at 300 tokens), retries if empty, and accepts long:true for a longer personal invite. v6: adds mode:"studio" (kind + pitch/plan + description → complete proposals). v5: adds mode:"draft" (host text message drafting). v2: accepts a message history ({role,content}[]) and returns {reply, concepts} so the host can refine.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
@@ -23,7 +23,7 @@ type Msg = { role: "user" | "assistant"; content: string };
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method" }, 405);
-  let body: { token?: string; prompt?: string; messages?: Msg[]; concepts?: unknown; lang?: string; mode?: string; event?: Record<string, unknown>; audience?: string; draft?: string; kind?: string; intent?: string; description?: string; today?: string; households?: string[]; known?: Record<string, unknown> };
+  let body: { token?: string; prompt?: string; messages?: Msg[]; concepts?: unknown; lang?: string; mode?: string; event?: Record<string, unknown>; audience?: string; draft?: string; long?: boolean; kind?: string; intent?: string; description?: string; today?: string; households?: string[]; known?: Record<string, unknown> };
   try { body = await req.json(); } catch { return json({ error: "bad_json" }, 400); }
   const { token, prompt, lang } = body;
   if (!token) return json({ error: "missing" }, 400);
@@ -52,17 +52,22 @@ Deno.serve(async (req) => {
 
   // ---- draft mode: a short host text message in the FRamily voice ----
   if (body.mode === "draft") {
-    const ev = body.event || {}; const es = lang === "es";
+    const ev = body.event || {}; const es = lang === "es"; const long = body.long === true;
     const aud = { all: "everyone invited", in: "people who already said they're in", pending: "people who haven't answered or said maybe", unpaid: "people who are in but haven't paid yet" }[body.audience || "all"] || "everyone invited";
-    const sys = `You write one short text message (SMS) from a host to guests of a family gathering, in the FRamily voice: warm, first-person-plural, like a host at the door. Under 280 characters. No greeting name placeholders. No links (one is added automatically). No "night" as a noun for the event, no "event", no "doors". Dishes are welcome, never required. Gift of money is never pushed; if the audience is unpaid, a gentle Zelle reminder with "Jared Dunson · 954-376-0188" is fine when the message is about payment. Output ONLY the message text, no quotes, no preamble.${es ? " Write in Caribbean/Dominican Spanish (tú/ustedes; celular, carro, parqueo)." : ""}`;
+    const sys = `You write one short text message (SMS) from a host to guests of a family gathering, in the FRamily voice: warm, first-person-plural, like a host at the door. Under ${long ? 600 : 280} characters. No greeting name placeholders. No links (one is added automatically). No "night" as a noun for the event, no "event", no "doors". Dishes are welcome, never required. Gift of money is never pushed; if the audience is unpaid, a gentle Zelle reminder with "Jared Dunson · 954-376-0188" is fine when the message is about payment. Output ONLY the message text, no quotes, no preamble.${es ? " Write in Caribbean/Dominican Spanish (tú/ustedes; celular, carro, parqueo)." : ""}`;
     const user = `Gathering: ${ev.name || ""} · ${ev.when || ""} · ${ev.venue || ""}${ev.price ? ` · ${ev.price} per person` : ""}. Host household: ${fam.household || fam.name || "FRamily"}. Audience: ${aud}.
-${body.draft ? `The host's rough draft or ask: ${String(body.draft).slice(0, 600)}` : "The host hasn't written anything — write a friendly check-in that fits this audience."}`;
-    const callD = (model: string) => fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "Content-Type": "application/json" }, body: JSON.stringify({ model, max_tokens: 300, system: sys, messages: [{ role: "user", content: user }] }) });
-    let r = await callD("claude-haiku-5-5"); let j = await r.json();
-    if (!r.ok && (r.status === 404 || r.status === 400)) { r = await callD("claude-sonnet-4-5"); j = await r.json(); }
+${body.draft ? `The host's rough draft or ask: ${String(body.draft).slice(0, long ? 1800 : 600)}` : "The host hasn't written anything — write a friendly check-in that fits this audience."}`;
+    const callD = (model: string, max = 300) => fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "Content-Type": "application/json" }, body: JSON.stringify({ model, max_tokens: max, system: sys, messages: [{ role: "user", content: user }] }) });
+    const pick = (x: any) => ((x?.content || []) as { type: string; text?: string }[]).filter(c => c.type === "text").map(c => c.text || "").join("").trim().replace(/^["“]|["”]$/g, "");
+    let r = await callD("claude-haiku-5-5", 2500); let j = await r.json();
+    if (!r.ok && (r.status === 404 || r.status === 400)) { r = await callD("claude-sonnet-4-5", 800); j = await r.json(); }
     if (!r.ok) return json({ error: "ai", detail: j?.error?.message || r.status }, 502);
-    const text = (j.content || []).map((c: { type: string; text?: string }) => c.text || "").join("").trim().replace(/^["“]|["”]$/g, "");
-    return json({ ok: true, text: text.slice(0, 400) });
+    let text = pick(j); const first = { stop: j?.stop_reason, types: (j?.content || []).map((c: { type: string }) => c.type), out: j?.usage?.output_tokens };
+    // an empty answer (e.g. the token budget went to reasoning before any text) → give it room, then fall back
+    if (!text) { r = await callD("claude-haiku-5-5", 5000); j = await r.json(); if (r.ok) text = pick(j); }
+    if (!text) { r = await callD("claude-sonnet-4-5", 800); j = await r.json(); if (r.ok) text = pick(j); }
+    if (!text) return json({ error: "empty", first, last: { stop: j?.stop_reason, types: (j?.content || []).map((c: { type: string }) => c.type), detail: j?.error?.message } }, 502);
+    return json({ ok: true, text: text.slice(0, long ? 700 : 400), dbg: first.stop === "end_turn" ? undefined : first });
   }
 
   // Build the thread. Accept either legacy {prompt} or {messages}. Cap length to keep cost bounded.
